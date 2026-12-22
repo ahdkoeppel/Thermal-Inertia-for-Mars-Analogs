@@ -36,6 +36,17 @@ and optional parameters:
           material and lower material. (scalar)
 8.       'k_dry_std_lower': [W/mK] bulk dry thermal conductivty of lower layer at T_std (scalar)
 
+# Model options:
+Set these in `tima_TI_Earth_Tower` (and `tima_TI_Earth_Mapping`); the solver-level names are in parentheses.
+
+- `'FluxModel'` (`'flux_model'`): turbulent sensible and latent heat scheme.
+  - `'CHCE'` (default): the original fitted coefficients CH and CE (`tima_sensible_heat_model`, `tima_latent_heat_model_LP1992`), with evaporation from every layer above the evaporation front.
+  - `'MOST'`: Monin–Obukhov similarity (`tima_sensible_and_latent_heat_model`). CH and CE leave the fit. It uses site inputs instead: `MData.ref_height` (sensor height, m), `MData.roughness` (z0, m), `MData.z0_over_z0h` and `MData.displacement` (m). It iterates the friction velocity, Obukhov length and stability functions (5 times by default), and uses Beljaars & Holtslag (1991) for stable conditions. `'FitZ0',true` fits log10(z0) as well. Typical z0 and z0/z0h values for different surfaces are listed in `tima_sensible_and_latent_heat_model.m`.
+- `'ThetaK'`: `'porosity'` (default) fixes theta_k at 1 − MData.density/particle density (`MData.particle_density`, else `tima_particle_density`); `'fit'` fits it as before; `'fixed'` uses MData.vars_init(5).
+- `'ConductivityModel'` (`'conductivity_model'`): `'lu2007'` (default), `'CK2005'` (Côté & Konrad 2005; m is kappa, ~0.6–4.6) or `'LD2015'`. The three share the same dry and wet end members and differ only in the mixing function.
+- `TData.evap_depth` is a time series (one depth per time step); a scalar is treated as constant.
+
+The prep scripts read the site inputs by label from Additional_Inputs.txt (append lines such as `ref_height: 3`, `roughness: 0.003`, `z0_over_z0h: 10`, `displacement: 0`, `particle_density: 2980`).
 
 # Forward Model:
     [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_transfer(k_dry_std_upper,m,CH,CE,theta_k,theta_E,rho_dry_upper,dt,T_std,air_temp_C,r_short_upper,r_short_lower,r_long_upper,  windspeed_horiz,T_deep,initial_temps,layer_size,VWC_column,evap_depth,RH,emissivity,pressure_air_pa,varargin)

@@ -19,6 +19,9 @@ function [T_surf_C] = tima_full_model(k_dry_std_upper,m,CH,CE,theta_k,theta_E,..
 %   'Initialize': Option to reinitialize subsurface temperatures for run. Increases compute time, 
 %       but avoids dramatic shifts with param optimization leading to instability. (default=false) (logical)
 %   'Skin': Option to fit surface skin temperature using Newton's method. If false, T_surf is the temperature of the top layer (default=false) (logical)
+%   All other name-value pairs (e.g., 'flux_model', 'conductivity_model',
+%   'ref_height', 'roughness', 'z0_over_z0h', 'displacement') pass through to
+%   tima_heat_transfer / tima_heat_transfer_skin, and to the initialization.
 %
 % Input Parameters ('single quotes' means optional varargin)
 %   Timeseries data
@@ -113,8 +116,10 @@ p.addParameter('IncreaseSampling',false,@islogical);
 % but avoids dramatic shifts with param optimization leading to instability
 p.addParameter('Initialize',false,@islogical);
 p.addParameter('Skin',false,@islogical);
+p.addParameter('material',"basalt",@(x) ischar(x) || isstring(x)); % also passed on to the solver through varargin
 p.parse(varargin{:});
 p=p.Results;
+material = p.material; % previously undefined here, so the initialization received MATLAB's graphics function `material`
 if p.Skin
     if p.Initialize
         Subsurface_Temperatures = tima_initialize_skin(k_dry_std_upper,rho_dry_upper,m,...
@@ -156,10 +161,9 @@ if any(T_surf_C==-65535) && p.IncreaseSampling
         r_short_lower,r_long_upper,windspeed_horiz,T_deep,T_Start,layer_size,...
         VWC_column,evap_depth,RH,emissivity,...
         pressure_air_pa,varargin{:});
-    if any(~isreal(T_surf_C)) || any(isnan(T_surf_C))
-        T_surf_C(~isreal(T_surf_C)) = -65535;
-        T_surf_C(isnan(T_surf_C)) = -65535;
-    end
+    bad = imag(T_surf_C)~=0 | isnan(T_surf_C); % every complex or NaN step, not just the first
+    T_surf_C = real(T_surf_C);
+    T_surf_C(bad) = -65535;
     T_surf_C = interp1(time_new,T_surf_C,time_orig,'linear');
 end
 end

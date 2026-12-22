@@ -69,15 +69,31 @@ while ~feof(fileID)
             numericValue = str2double(varValue);
             if ~isnan(numericValue)
                 Addldata{var} = numericValue; % Store as a numeric value
+                Addlkeys{var} = strtrim(parts{1}); % label, for optional inputs read by name
                 var = var+1;
             else
                 Addldata{var} = varValue; % If it's not a number, store as a string
+                Addlkeys{var} = strtrim(parts{1});
                 var = var+1;
             end
         end
     end
 end
 fclose(fileID);
+% Optional site inputs, read by label so older Additional_Inputs files still work.
+% Append lines such as "ref_height: 3" to the file. Used by the 'MOST' flux model and porosity (theta_k):
+%   ref_height [m]: wind/air-temperature sensor height (typically 2-10)
+%   roughness [m]: momentum roughness length z0 (sand 1e-4–1e-3, bare soil 1e-3–5e-3,
+%       gravel/desert pavement 1e-3–1e-2, boulders/blocky lava 1e-2–1e-1)
+%   z0_over_z0h [-]: z0/z0h (~7-10 vegetation; often 10 to several thousand for bare soil and rock)
+%   displacement [m]: zero-plane displacement (0 for bare ground)
+%   particle_density [kg/m^3]: measured grain density (default from tima_particle_density)
+site_keys = {'ref_height','roughness','z0_over_z0h','displacement','particle_density'};
+site_defaults = {3, 0.01, 10, 0, NaN};
+for i = 1:numel(site_keys)
+    j = find(strcmpi(Addlkeys,site_keys{i}),1);
+    if isempty(j), site.(site_keys{i}) = site_defaults{i}; else, site.(site_keys{i}) = Addldata{j}; end
+end
 density = Addldata{1}; %kg/m^3
 emissivity = Addldata{2};
 T_std = Addldata{3};
@@ -418,6 +434,11 @@ title(ttl,'Interpreter','tex','FontName','Ariel')
       MData.erf = erf;
       MData.mantle_thickness = mantle_thickness;
       MData.k_dry_std_mantle = k_dry_std_mantle;
+      MData.ref_height = site.ref_height;
+      MData.roughness = site.roughness;
+      MData.z0_over_z0h = site.z0_over_z0h;
+      MData.displacement = site.displacement;
+      MData.particle_density = site.particle_density;
       MData.aspect_cwfromS = aspect_cwfromS;
       MData.slope_angle = slope;
 %% Save

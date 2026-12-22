@@ -42,8 +42,11 @@ function [temperature_column_K] = tima_initialize(k_dry_std,rho_dry,m,theta_k,T_
     p.KeepUnmatched=true;
     p.addParameter('material_lower',"basalt",@ischar);
     p.addParameter('depth_transition',sum(layer_size),@isnumeric);
+    p.addParameter('conductivity_model',"lu2007",@(x) any(strcmpi(x,["lu2007","CK2005","LD2015"])));
     p.parse(varargin{:});
     p=p.Results;
+    k_models = ["lu2007","CK2005","LD2015"]; % same conductivity mixing model as the solver
+    kfun = str2func(char("tima_conductivity_model_"+k_models(strcmpi(k_models,p.conductivity_model))));
     material_lower = p.material_lower;
     depth_transition = p.depth_transition;
     [~,D_z] = min(abs(depth_transition-cumsum(layer_size))); %index of depth for k transition
@@ -67,7 +70,7 @@ function [temperature_column_K] = tima_initialize(k_dry_std,rho_dry,m,theta_k,T_
     temperature_column_K(:,:,NLAY) = T_deep; %Constant lower boundary temp
     for ind = 2:NLAY-1
         temperature_column_K(1,1,ind) = Soil_Temp_K(1)+(T_deep-Soil_Temp_K(1))*(sum(layer_size(1:ind))-layer_size(ind)/2)/Depth_Max;
-        k(ind) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(1,1,ind),T_std,VWC_column(1,end),theta_k,m,RH(1),material);
+        k(ind) = kfun(k_dry_std,temperature_column_K(1,1,ind),T_std,VWC_column(1,end),theta_k,m,RH(1),material);
     end
     % ***************
     
@@ -83,12 +86,12 @@ function [temperature_column_K] = tima_initialize(k_dry_std,rho_dry,m,theta_k,T_
                         k(z:end) = 632./temperature_column_K(day-1,end,z)+0.38-0.00197.*temperature_column_K(day-1,end,z); %Wood 2020/Andersson and Inaba 2005;
                         temperature_column_K(day,t,z) = 273.15;
                     elseif strcmp(material_lower,"ice") && z == D_z
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day-1,end,z),T_std,1,theta_k,m,RH(Day_Dur),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day-1,end,z),T_std,1,theta_k,m,RH(Day_Dur),material);
                         temperature_column_K(day,t,z)  = T_deep;
                     else
                         rho = rho_dry + rho_H2O*VWC_column(Day_Dur,z); %H2O dep
                         Cp = tima_specific_heat_model_hillel(rho_dry,rho);
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day-1,end,z),T_std,VWC_column(Day_Dur,z),theta_k,m,RH(Day_Dur),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day-1,end,z),T_std,VWC_column(Day_Dur,z),theta_k,m,RH(Day_Dur),material);
                         %Subsurface Multip Factors (Kieffer, 2013)
                         F1 = 2*dt*k(z)/((Cp*rho_dry*layer_size(z)^2)*(1+layer_size(z+1)/layer_size(z)*k(z)/k(z+1)));
                         F3 = (1+(layer_size(z+1)*k(z))/(layer_size(z)*k(z+1)))/(1+(layer_size(z-1)/layer_size(z)*k(z)/k(z-1)));
@@ -102,12 +105,12 @@ function [temperature_column_K] = tima_initialize(k_dry_std,rho_dry,m,theta_k,T_
                         k(z:end) = 632./temperature_column_K(day,t-1,z)+0.38-0.00197.*temperature_column_K(day,t-1,z); %Wood 2020/Andersson and Inaba 2005;
                         temperature_column_K(day,t,z) = 273.15;
                     elseif strcmp(material_lower,"ice") && z == D_z
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day,t-1,z),T_std,1,theta_k,m,RH(t-1),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day,t-1,z),T_std,1,theta_k,m,RH(t-1),material);
                         temperature_column_K(day,t,z)  = T_deep;
                     else
                         rho = rho_dry + rho_H2O*VWC_column(t-1,z); %H2O dep
                         Cp = tima_specific_heat_model_hillel(rho_dry,rho);
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day,t-1,z),T_std,VWC_column(t-1,z),theta_k,m,RH(t-1),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day,t-1,z),T_std,VWC_column(t-1,z),theta_k,m,RH(t-1),material);
                         %Subsurface Multip Factors (Kieffer, 2013)
                         F1 = 2*dt*k(z)/((Cp*rho_dry*layer_size(z)^2)*(1+layer_size(z+1)/layer_size(z)*k(z)/k(z+1)));
                         F3 = (1+(layer_size(z+1)*k(z))/(layer_size(z)*k(z+1)))/(1+(layer_size(z-1)/layer_size(z)*k(z)/k(z-1)));

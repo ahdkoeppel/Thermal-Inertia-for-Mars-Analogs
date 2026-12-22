@@ -5,6 +5,11 @@ function [logp] = tima_ln_prior(FitParams,varargin)
 %
 % SYNTAX
 %   [logp] = tima_ln_prior(FitParams)
+%   [logp] = tima_ln_prior(FitParams,'lbound',lb,'ubound',ub)
+%       Uniform prior on any set of fitted parameters: lb and ub are vectors
+%       the same length as FitParams. tima_TI_Earth_Tower uses this form, so the
+%       prior always matches whichever parameters the run fits (Mode,
+%       FluxModel, ThetaK, FitZ0) and the bounds surrogateopt uses.
 
 % varargin to adjust values from defaults as needed:
 %   'k_upper_min','k_upper_max','k_lower_min','k_lower_max','depth_min','depth_max',
@@ -27,6 +32,17 @@ function [logp] = tima_ln_prior(FitParams,varargin)
 % AUTHOR
 %   Ari Koeppel, 2023
 
+    % Generic bounds form (no inputParser: this runs at every MCMC step)
+    if numel(varargin)==4 && strcmpi(varargin{1},'lbound') && strcmpi(varargin{3},'ubound')
+        if all(FitParams(:) > varargin{2}(:)) && all(FitParams(:) < varargin{4}(:))
+            logp = 0;
+        else
+            logp = -Inf;
+        end
+        return
+    end
+
+    % Legacy form: fixed parameter order [k_upper m CH CE theta_k theta_E (depth) (k_lower)]
     p = inputParser;
     p.addRequired('FitParams',@(x) isvector(x) && isnumeric(x));
     p.addOptional('k_upper_min',0.024, @(x) isvector(x) && isnumeric(x) && (x>0)); 
@@ -36,7 +52,7 @@ function [logp] = tima_ln_prior(FitParams,varargin)
     p.addOptional('depth_min',0, @(x) isvector(x) && isnumeric(x) && (x>=0));
     p.addOptional('depth_max',5, @(x) isvector(x) && isnumeric(x) && (x<=10) && (x>0));
     p.addOptional('m_min',0.01, @(x) isvector(x) && isnumeric(x) && (x>=0));
-    p.addOptional('m_max',1.3, @(x) isvector(x) && isnumeric(x) && (x<=1.3) && (x>0));
+    p.addOptional('m_max',1.3, @(x) isvector(x) && isnumeric(x) && (x<=10) && (x>0)); % lu2007 needs m < 1.33; CK2005 kappa reaches ~4.6
     p.addOptional('CH_min',1, @(x) isvector(x) && isnumeric(x) && (x>=0));
     p.addOptional('CH_max',1000, @(x) isvector(x) && isnumeric(x) && (x>0));
     p.addOptional('CE_min',1, @(x) isvector(x) && isnumeric(x) && (x>=0));

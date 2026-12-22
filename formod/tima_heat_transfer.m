@@ -25,7 +25,10 @@ function [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_trans
 %       'albedo': [0-1] time variant albedo (e.g., due to wetting) for
 %           fitting surface. (1D vector)
 %       evap_depth: [m] Depth of the evaporation front (e.g., as function
-%           of VWC). (1D vector)
+%           of VWC), one value per time step; a scalar is expanded to a
+%           constant series. Layers whose base lies above the front evaporate:
+%           each one separately under 'CHCE'; under 'MOST' their mean VWC sets
+%           the soil-moisture limit on surface evaporation. (1D vector)
 %       'f_diff': [0-1] Fraction of  Global Horizontal Irradiance (GHI)
 %           or r_short_upper that is diffuse. (1D vector)
 %       RH: [0-1] array of near surface relative humidity values,
@@ -52,12 +55,17 @@ function [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_trans
 %   Constants:
 %       'aspect_cwfromS': [degrees] slope aspect clockwise from South. (scalar)
 %       CE: [Unitless] resistance to latent heat flux coefficient, similar
-%           to the aerodynamic scaling factor rho_air*Cp_air/(log(z1/z0)^2/Kv^2) (scalar)
+%           to the aerodynamic scaling factor rho_air*Cp_air/(log(z1/z0)^2/Kv^2)
+%           (scalar; used only by the 'CHCE' flux model, pass NaN for 'MOST')
 %       CH: [Unitless] resistance to sensible heat flux coefficient,
 %           similar to the aerodynamic scaling factor rho_air*Cp_air/(log(z1/z0)^2/Kv^2)
 %           1/CH should be 0.0028-0.0075 (or CH~100-400) for smooth to
 %           roughly open soils on Davenport Scale, CH is larger (more
-%           resistence) with rougher topography or larger vegetation (scalar)
+%           resistence) with rougher topography or larger vegetation
+%           (scalar; used only by the 'CHCE' flux model, pass NaN for 'MOST')
+%       'conductivity_model': ['lu2007' (default) 'CK2005' 'LD2015'] mixing
+%           function between dry and wet conductivity. lu2007 needs m < 1.33;
+%           for CK2005 m is Cote & Konrad's kappa (~0.6-4.6). (char)
 %       'depth_transition': [m] Depth of major transition between upper
 %           material and lower material. (scalar)
 %       dt: [s] Time step (scalar)
@@ -65,6 +73,20 @@ function [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_trans
 %           range of sensor. (scalar)
 %       'e_fxn': spectral emissivity function that determines emissivity as
 %           function of wavelength in um. (function)
+%       'flux_model': turbulent (sensible + latent) surface flux scheme (char)
+%           'CHCE' (default): original fitted-coefficient scheme,
+%               tima_sensible_heat_model (CH) + tima_latent_heat_model_LP1992 (CE),
+%               with evaporation from every layer above the evaporation front.
+%           'MOST': Monin–Obukhov similarity, tima_sensible_and_latent_heat_model.
+%               Ignores CH and CE; uses the site inputs below. Evaporation
+%               leaves the surface only, limited by the mean VWC above the front.
+%       'ref_height': [m] wind/air-temperature sensor height (MOST only; default 3) (scalar)
+%       'roughness': [m] momentum roughness length z0 (MOST only; default 0.01) (scalar)
+%       'z0_over_z0h': [-] ratio of momentum to heat roughness lengths (MOST only; default 10) (scalar)
+%       'displacement': [m] zero-plane displacement height (MOST only; default 0) (scalar)
+%       'mo_iterations': number of u*/Obukhov length/stability iterations (MOST only; default 5) (scalar)
+%           Typical ranges for the MOST site inputs are listed in
+%           tima_sensible_and_latent_heat_model.
 %       initial_temps: [K] Initial condition, list of center temperatures
 %           for each layer at start of simulation (1D vector)
 %       'k_dry_std_lower': [W/mK] bulk dry thermal conductivty of lower layer at T_std (scalar)
@@ -97,11 +119,13 @@ function [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_trans
 % Output Parameters:
 %   T_Surf_C = [C] Surface temperature time series (1D vector)
 %   T_sub_C = [C] Suburface temperature time series for all layers (2D vector)
-%   q_latent = [W/m^2] Latent heat flux time series for all layers (2D vector)
+%   q_latent = [W/m^2] Latent heat flux time series for all layers; column 1 is
+%       the surface, other columns are subsurface evaporation ('CHCE' only) (2D vector)
 %   k_eff_dt = [W/mK] Effective thermal conductivity time series for all layers (2D vector)
 %   q_conv = [W/m^2] Surface sensible heat flux time series (1D vector)
 %   q_rad = [W/m^2] Surface radiative heat flux time series (1D vector)
 %   q_G = [W/m^2] Heat flux between top and second subsurface layer time series (1D vector)
+%   All fluxes are positive toward the surface.
 %
 % Author
 %    Ari Koeppel -- Copyright 2023
@@ -109,11 +133,11 @@ function [T_surf_C,T_sub_C,q_latent,k_eff_dt,q_conv,q_rad,q_G] = tima_heat_trans
 % Sources
 %   Subsurface heat flux: Kieffer et al., 2013
 %   Irradiance Calculation: https://github.com/sandialabs/MATLAB_PV_LIB
-%   Sensible heat flux: Cellier 1996
+%   Sensible heat flux: Cellier 1996 ('CHCE'); Bonan 2014, Beljaars & Holtslag 1991 ('MOST')
 %   Latent heat flux: Daamen and Simmonds 1996 + Mahfouf and Noilhan
 %       (1991)+ Kondo1990
 %   Thermal conductivity mixing: Zhang and Wang 2017, Dong 2015
-%      
+%
 % ***************
 p = inputParser;
 p.KeepUnmatched=true;
@@ -138,10 +162,13 @@ p.addParameter('shadow_data',[],@isnumeric);
 p.addParameter('shadow_time_ind',[],@(x)isnumeric(x)&&isvector(x));
 p.addParameter('T_adj1',[]);
 p.addParameter('T_adj2',[]);
-
-p.addParameter('ref_height', 3,   @isnumeric);
-p.addParameter('roughness', 0.01, @isnumeric);
-p.addParameter('displacement', 0, @isnumeric);
+p.addParameter('flux_model',"CHCE",@(x) any(strcmpi(x,["CHCE","MOST"])));
+p.addParameter('conductivity_model',"lu2007",@(x) any(strcmpi(x,["lu2007","CK2005","LD2015"])));
+p.addParameter('ref_height', 3, @(x)isnumeric(x)&&isscalar(x)&&x>0);
+p.addParameter('roughness', 0.01, @(x)isnumeric(x)&&isscalar(x)&&x>0);
+p.addParameter('z0_over_z0h', 10, @(x)isnumeric(x)&&isscalar(x)&&x>=1);
+p.addParameter('displacement', 0, @(x)isnumeric(x)&&isscalar(x)&&x>=0);
+p.addParameter('mo_iterations', 5, @(x)isnumeric(x)&&isscalar(x)&&x>=1);
 p.parse(r_short_lower, r_short_upper, r_long_upper, varargin{:});
 p=p.Results;
 
@@ -164,9 +191,18 @@ e_fxn = p.e_fxn;
 mantle_thickness = p.mantle_thickness;
 k_dry_std_mantle = p.k_dry_std_mantle;
 
-h = p.ref_height;
-z0 = p.roughness;
-d = p.displacement;
+% Turbulent flux scheme
+use_MOST = strcmpi(p.flux_model,"MOST");
+if use_MOST
+    mo_opts = struct('ref_height',p.ref_height,'roughness',p.roughness,'z0_over_z0h',p.z0_over_z0h,...
+        'displacement',p.displacement,'mo_iterations',p.mo_iterations);
+    if (p.ref_height-p.displacement) < 10*p.roughness
+        error('tima_heat_transfer: MOST needs ref_height - displacement >= 10*roughness (got %g m and z0 = %g m).',p.ref_height-p.displacement,p.roughness)
+    end
+end
+% Conductivity mixing model (all three share the same k_dry and k_wet end members)
+k_models = ["lu2007","CK2005","LD2015"];
+kfun = str2func(char("tima_conductivity_model_"+k_models(strcmpi(k_models,p.conductivity_model))));
 enable_melting = false; %switch to include ability of ice to melt
 % ***************
 
@@ -193,12 +229,13 @@ k = k_dry_std_upper.*ones(1,NLAY);
 q_G = zeros(length(air_temp_C),1);
 q_rad = zeros(length(air_temp_C),1);
 q_conv = zeros(length(air_temp_C),1);
-q_latent = zeros(length(air_temp_C),1);
-%q_latent = zeros(length(air_temp_C),NLAY);
+q_latent = zeros(length(air_temp_C),NLAY); %column 1 = surface, others = subsurface evaporation ('CHCE')
 k_eff_dt = zeros(length(air_temp_C),NLAY);
 
-%NOTE: check to make sure evap depth is scalar
-[~,Evap_Ind] = min(abs(evap_depth-cumsum(layer_size))); %index of depth for surfce mantle transition
+% Evaporation front: one depth per time step (a scalar is expanded to a constant series).
+% Evap_Ind(t) = deepest layer whose base lies at or above the front (at least the top layer).
+if isscalar(evap_depth), evap_depth = evap_depth.*ones(size(air_temp_C)); end
+Evap_Ind = max(1,sum(evap_depth(:) >= cumsum(layer_size(:))',2));
 
 FC = NaN(NLAY-1,1);
 FB = layer_size(2)/layer_size(1);
@@ -207,23 +244,23 @@ for z = 1:NLAY-1
 end
 for t = 2:length(air_temp_C)
     %*********SENSIBLE & LATENT HEAT & THERMAL CONDUCTIVITY***********
-    [q_conv(t), q_latent(t), Soil_RH] = tima_sensible_and_latent_heat_model(theta_E,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,1),pressure_air_pa(t-1),RH(t-1),mean(VWC_column(t-1,1:Evap_Ind)), ...
-          'ref_height', h, ...
-          'roughness', z0, ...
-          'displacement', d);
-    if Mantle_Ind >= 1
-        k(1) = tima_conductivity_model_lu2007(k_dry_std_mantle,T(t-1,1),T_std,VWC_column(t-1,1),theta_k,m,Soil_RH,material);%Top
-    else
-        k(1) = tima_conductivity_model_lu2007(k_dry_std_upper,T(t-1,1),T_std,VWC_column(t-1,1),theta_k,m,Soil_RH,material);%Top
+    if use_MOST % Monin–Obukhov: surface evaporation limited by mean VWC above the evaporation front
+        [q_conv(t), q_latent(t,1)] = tima_sensible_and_latent_heat_model(theta_E,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,1),pressure_air_pa(t-1),RH(t-1),mean(VWC_column(t-1,1:Evap_Ind(t-1))),mo_opts);
+        [~,Soil_RH] = tima_latent_heat_model_LP1992([],theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,1),VWC_column(t-1,1)); %soil RH of top layer (does not depend on CE)
+    else % original CH/CE scheme
+        [q_latent(t,1),Soil_RH] = tima_latent_heat_model_LP1992(CE,theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,1),VWC_column(t-1,1));
+        q_conv(t) = tima_sensible_heat_model(CH,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,1)); %(W/m^2)
     end
-    % [~,~,Soil_RH] = tima_sensible_and_latent_heat_model(theta_E,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,NLAY),pressure_air_pa(t-1),RH(t-1),VWC_column(t-1,end),...
-    %       'ref_height', h, ...
-    %       'roughness', z0, ...
-    %       'displacement', d);
-    if sum(layer_size) >= depth_transition
-        k(NLAY) = tima_conductivity_model_lu2007(k_dry_std_lower,T(t-1,NLAY),T_std,VWC_column(t-1,end),theta_k,m,Soil_RH,material_lower);%Top;%Bottom
+    if Mantle_Ind >= 1
+        k(1) = kfun(k_dry_std_mantle,T(t-1,1),T_std,VWC_column(t-1,1),theta_k,m,Soil_RH,material);%Top
     else
-        k(NLAY) = tima_conductivity_model_lu2007(k_dry_std_upper,T(t-1,NLAY),T_std,VWC_column(t-1,end),theta_k,m,Soil_RH,material);%Top;%Bottom
+        k(1) = kfun(k_dry_std_upper,T(t-1,1),T_std,VWC_column(t-1,1),theta_k,m,Soil_RH,material);%Top
+    end
+    [~,Soil_RH] = tima_latent_heat_model_LP1992([],theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,NLAY),VWC_column(t-1,end));
+    if sum(layer_size) >= depth_transition
+        k(NLAY) = kfun(k_dry_std_lower,T(t-1,NLAY),T_std,VWC_column(t-1,end),theta_k,m,Soil_RH,material_lower);%Top;%Bottom
+    else
+        k(NLAY) = kfun(k_dry_std_upper,T(t-1,NLAY),T_std,VWC_column(t-1,end),theta_k,m,Soil_RH,material);%Top;%Bottom
     end
     %****************************************
     
@@ -267,34 +304,41 @@ for t = 2:length(air_temp_C)
     
     %*********Ground Flux***********
     %ref: Kieffer, 2013
-    % [~,~,Soil_RH] = tima_sensible_and_latent_heat_model(theta_E,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,2),pressure_air_pa(t-1),RH(t-1),VWC_column(t-1,2),...
-    %       'ref_height', h, ...
-    %       'roughness', z0, ...
-    %       'displacement', d);
-    k(2) = tima_conductivity_model_lu2007(k_dry_std_lower,T(t-1,2),T_std,VWC_column(t-1,2),theta_k,m,Soil_RH,material);
-    q_G(t) = 2*(T(t-1,2)-T(t-1,1))/(layer_size(1)/k(1)+layer_size(2)/k(2)); %heat flux from conducting with lower layer
+    [~,Soil_RH] = tima_latent_heat_model_LP1992([],theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,2),VWC_column(t-1,2));
+    % Layer 2 takes the properties of the unit it sits in, by the same rules as the layer loop below
+    % (previously it always used k_dry_std_lower, which is wrong whenever the transition is deeper than layer 2)
+    if 2 <= Mantle_Ind && sum(layer_size(1:2)) < depth_transition % surface mantle
+        k(2) = kfun(k_dry_std_mantle,T(t-1,2),T_std,VWC_column(t-1,2),theta_k,m,Soil_RH,material);
+    elseif sum(layer_size(1:2)) < depth_transition % upper unit
+        k(2) = kfun(k_dry_std_upper,T(t-1,2),T_std,VWC_column(t-1,2),theta_k,m,Soil_RH,material);
+    elseif strcmp(material_lower,"ice") % lower unit, ice
+        k(2) = 632./T(t-1,2)+0.38-0.00197.*T(t-1,2); %Wood 2020/Andersson and Inaba 2005
+    else % lower unit
+        k(2) = kfun(k_dry_std_lower,T(t-1,2),T_std,VWC_column(t-1,2),theta_k,m,Soil_RH,material_lower);
+    end
+    q_G(t) =2*(T(t-1,2)-T(t-1,1))/(layer_size(1)/k(1)+layer_size(2)/k(2)); %heat flux from conducting with lower layer
     %*******************************
 
     %*********Combine Heat transfer elements***********
-    W = q_G(t)+q_conv(t)+q_rad(t)+q_evap_1; %Heat Flux, W/m^2
+    W = q_G(t)+q_conv(t)+q_rad(t)+q_latent(t,1); %Heat Flux, W/m^2
     dT = dt/(Cp*rho*layer_size(1))*(W); %Temperature change for given thickness of material with known volumetric Cp
     T(t,1) = T(t-1,1) + dT; %new T at surface
     %*******************************
     %*********Subsurface Flux (from KRC, Kieffer, 2013)***********
     for z = 2:NLAY-1 %layer loop
-            %     [~,q_evap_z,Soil_RH] = tima_sensible_and_latent_heat_model(theta_E,windspeed_horiz(t-1),air_temp_K(t-1),T(t-1,z),pressure_air_pa(t-1),RH(t-1),VWC_column(t-1,z),...
-            %       'ref_height', h, ...
-            %       'roughness', z0, ...
-            %       'displacement', d);       
-            % if sum(layer_size(1:z)) > evap_depth(t-1)
+        % Soil RH of this layer; under 'CHCE', layers above the evaporation front also evaporate
+        if ~use_MOST && z <= Evap_Ind(t-1)
+            [q_evap_z,Soil_RH] = tima_latent_heat_model_LP1992(CE,theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,z),VWC_column(t-1,z));
+        else
+            [~,Soil_RH] = tima_latent_heat_model_LP1992([],theta_E,pressure_air_pa(t-1),windspeed_horiz(t-1),RH(t-1),air_temp_K(t-1),T(t-1,z),VWC_column(t-1,z));
             q_evap_z = 0; %Evap_Coeff
-            % end
+        end
         if z <= Mantle_Ind && sum(layer_size(1:z)) < depth_transition %Surface Mantle (low k material that causes high frequency imprint on general diurnal trend
-            k(z) = tima_conductivity_model_lu2007(k_dry_std_mantle,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material);
+            k(z) = kfun(k_dry_std_mantle,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material);
             rho = rho_dry_upper + rho_H2O*VWC_column(t-1,z); %H2O dep
             Cp = tima_specific_heat_model_DV1963(rho_dry_upper,rho,T(t-1,z),material);%tima_specific_heat_model_hillel(rho_dry_upper,rho);%
         elseif sum(layer_size(1:z)) < depth_transition % Top Layer
-            k(z) = tima_conductivity_model_lu2007(k_dry_std_upper,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material);
+            k(z) = kfun(k_dry_std_upper,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material);
             rho = rho_dry_upper + rho_H2O*VWC_column(t-1,z); %H2O dep
             Cp = tima_specific_heat_model_DV1963(rho_dry_upper,rho,T(t-1,z),material);%tima_specific_heat_model_hillel(rho_dry_upper,rho);%
         else %Lower Layer
@@ -305,7 +349,7 @@ for t = 2:length(air_temp_C)
                 %Soil_RH = 1;
                 k(z:end) = 632./T(t-1,z)+0.38-0.00197.*T(t-1,z); %Wood 2020/Andersson and Inaba 2005;
             else %Not ice
-                k(z:end) = tima_conductivity_model_lu2007(k_dry_std_lower,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material_lower);
+                k(z:end) = kfun(k_dry_std_lower,T(t-1,z),T_std,VWC_column(t-1,z),theta_k,m,Soil_RH,material_lower);
                 rho = rho_dry_lower + rho_H2O*VWC_column(t-1,z); %H2O dep
                 Cp = tima_specific_heat_model_DV1963(rho_dry_lower,rho,T(t-1,z),material_lower);
             end
@@ -326,20 +370,27 @@ for t = 2:length(air_temp_C)
             end
             T(t,z) = 273.15;%set to 0 C if ice and above freezing, heat sink
         end
-        % q_latent(t,z) = q_evap_z;        
+        q_latent(t,z) = q_evap_z;
     end
     k_eff_dt(t,:) = k;
 end
 k_eff_dt(1,:) = k_eff_dt(2,:);
 q_G(1)=q_G(2);
-q_latent(1) = q_latent(2);
+q_latent(1,:) = q_latent(2,:);
 q_conv(1)=q_conv(2);
 q_rad(1)=q_rad(2);
 T_surf_C = T(:,1) - 273.15;
 T_sub_C = T(:,2:end)-273.15;
-if any(~isreal(T_surf_C)) || any(isnan(T_surf_C))
-    fprintf('Non convergance for k: %0.4f, m: %0.4f, CH: %0.4f, CE: %0.4f, theta_k: %0.4f, theta_E: %0.4f \n',k_dry_std_upper,m,CH,CE,theta_k,theta_E)
-    T_surf_C(~isreal(T_surf_C)) = -65535;
-    T_surf_C(isnan(T_surf_C)) = -65535;
+% Mark every complex or NaN step (not just the first) so unstable runs score as a very poor fit.
+% isreal() returns one value for the whole array, so it cannot be used as an index here.
+bad = imag(T_surf_C)~=0 | isnan(T_surf_C);
+if any(bad)
+    if use_MOST
+        fprintf('Non convergance for k: %0.4f, m: %0.4f, z0: %0.5f, theta_k: %0.4f, theta_E: %0.4f \n',k_dry_std_upper,m,p.roughness,theta_k,theta_E)
+    else
+        fprintf('Non convergance for k: %0.4f, m: %0.4f, CH: %0.4f, CE: %0.4f, theta_k: %0.4f, theta_E: %0.4f \n',k_dry_std_upper,m,CH,CE,theta_k,theta_E)
+    end
+    T_surf_C = real(T_surf_C);
+    T_surf_C(bad) = -65535;
 end
 end

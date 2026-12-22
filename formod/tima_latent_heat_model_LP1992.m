@@ -12,7 +12,9 @@ function [q_latent,soil_RH,LHCoeff] = tima_latent_heat_model_LP1992(CE,theta_E,p
 %           (scalar)
 %   CE: [Unitless] resistance to latent heat flux coefficient, similar to the
 %       aerodynamic scaling factor rho_air*Cp_air/(log(z1/z0)^2/Kv^2)
-%       (scalar)
+%       (scalar). soil_RH does not depend on CE: pass CE = [] when only
+%       soil_RH is needed (q_latent is then returned as 0). The solvers do
+%       this for layers below the evaporation front and under the 'MOST' flux scheme.
 %   pressure_air_Pa: [Pa] station pressure, typically at 3m AGL. (scalar)
 %   RH: [0-1] array of near surface relative humidity values,
 %           typically at 3m AGL. (scalar)
@@ -74,11 +76,15 @@ function [q_latent,soil_RH,LHCoeff] = tima_latent_heat_model_LP1992(CE,theta_E,p
         beta = 1; %No resistence when saturated
     end
     if q_sat_surf<=q_air
-       soil_RH = RH; 
+       soil_RH = RH;
        Evap=0;
     else
        soil_RH = beta; % Theoretical "relative humidity" within soil, Pct by vol, Lee & Pielke 1992 + Tran, 2016
-       Evap = rho_air*beta*windspeed_horiz/CE*(q_sat_surf-q_air); %kg/m^2, Evaporation rate
+       if isempty(CE)
+           Evap = 0; % soil_RH requested only (no CE supplied)
+       else
+           Evap = rho_air*beta*windspeed_horiz/CE*(q_sat_surf-q_air); %kg/m^2, Evaporation rate
+       end
     end
     q_latent = -L_H2O*Evap; %W/m^2, Latent heat flux
     LHCoeff = -q_latent/(q_sat_surf-q_air);

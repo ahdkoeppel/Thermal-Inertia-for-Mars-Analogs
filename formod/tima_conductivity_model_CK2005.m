@@ -7,6 +7,11 @@ function [k_eff] = tima_conductivity_model_CK2005(k_dry_std,Soil_Temperature,T_s
 %      with no hydration regime, asymptotal lower limit. 4.60, 3.55, 1.90,
 %      and 0.60 for gravel and coarse sand, medium and fi ne sand, silty and
 %      clayey soils, and organic fi brous soils, respectively.
+%   Mixing (Kersten) function: Ke = m*Sr/(1+(m-1)*Sr), with m playing the role of
+%   Cote & Konrad's kappa. The k_dry and k_wet end members are computed exactly as in
+%   tima_conductivity_model_lu2007, so the two models differ only in their mixing
+%   function. Select it in the solvers with 'conductivity_model','CK2005'. Because
+%   kappa ranges to ~4.6, tima_TI_Earth_Tower raises its default m_max to 5 for CK2005.
 %
 % Syntax
 %   [k_eff] = tima_conductivity_model_CK2005(k_dry_std,Soil_Temperature,T_std,VWC,theta_k,m,Soil_RH,material)

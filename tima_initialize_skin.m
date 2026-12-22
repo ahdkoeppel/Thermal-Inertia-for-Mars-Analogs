@@ -45,8 +45,11 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
     p.KeepUnmatched=true;
     p.addParameter('material_lower',"basalt",@ischar);
     p.addParameter('depth_transition',sum(layer_size),@isnumeric);
+    p.addParameter('conductivity_model',"lu2007",@(x) any(strcmpi(x,["lu2007","CK2005","LD2015"])));
     p.parse(varargin{:});
     p=p.Results;
+    k_models = ["lu2007","CK2005","LD2015"]; % same conductivity mixing model as the solver
+    kfun = str2func(char("tima_conductivity_model_"+k_models(strcmpi(k_models,p.conductivity_model))));
     material_lower = p.material_lower;
     depth_transition = p.depth_transition;
     [~,D_z] = min(abs(depth_transition-cumsum(layer_size))); %index of depth for k transition
@@ -69,7 +72,7 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
     temperature_column_K(:,:,NLAY) = T_deep; %Constant lower boundary temp
     for ind = 1:NLAY-1
         temperature_column_K(1,1,ind) = Soil_Temp_K(1)+(T_deep-Soil_Temp_K(1))*(sum(layer_size(1:ind))-layer_size(ind)/2)/Depth_Max;
-        k(ind) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(1,1,ind),T_std,VWC_column(1,end),theta_k,m,RH(1),material);
+        k(ind) = kfun(k_dry_std,temperature_column_K(1,1,ind),T_std,VWC_column(1,end),theta_k,m,RH(1),material);
     end
     % ***************
     % Cycle through day 1 NDAYS times using measured surf temp and VWCs to estimate subsurface forcing
@@ -80,7 +83,7 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
                 if t == 1 && day > 1 %First step in day (requires pulling from previous day)
                     rho = rho_dry + rho_H2O*VWC_column(t,z); %H2O dep
                     Cp = tima_specific_heat_model_hillel(rho_dry,rho);
-                    k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day-1,end,z),T_std,VWC_column(t,z),theta_k,m,RH(t),material);
+                    k(z) = kfun(k_dry_std,temperature_column_K(day-1,end,z),T_std,VWC_column(t,z),theta_k,m,RH(t),material);
                     if z == 1  % explicit layer 1 heat flow 
                         Hdn = 2*k(1)*(Soil_Temp_K(t)-temperature_column_K(day-1,end,1))/layer_size(1);
                         Hup = 2*(temperature_column_K(day-1,end,1)-temperature_column_K(day-1,end,2))/(layer_size(1)/k(1)+layer_size(2)/k(2));
@@ -90,7 +93,7 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
                         k(z:end) = 632./temperature_column_K(day-1,end,z)+0.38-0.00197.*temperature_column_K(day-1,end,z); %Wood 2020/Andersson and Inaba 2005;
                         temperature_column_K(day,t,z) = 273.15;
                     elseif strcmp(material_lower,"ice") && z == D_z
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day-1,end,z),T_std,1,theta_k,m,RH(Day_Dur),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day-1,end,z),T_std,1,theta_k,m,RH(Day_Dur),material);
                         temperature_column_K(day,t,z)  = T_deep;
                     else
                         %Subsurface Multip Factors (Kieffer, 2013)
@@ -104,7 +107,7 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
                 elseif t >= 2 %All other steps
                     rho = rho_dry + rho_H2O*VWC_column(t,z); %H2O dep
                     Cp = tima_specific_heat_model_hillel(rho_dry,rho);
-                    k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day,t-1,z),T_std,VWC_column(t,z),theta_k,m,RH(t),material);
+                    k(z) = kfun(k_dry_std,temperature_column_K(day,t-1,z),T_std,VWC_column(t,z),theta_k,m,RH(t),material);
                     if z == 1 % explicit layer 1 heat flow 
                         Hdn = 2*k(1)*(Soil_Temp_K(t)-temperature_column_K(day,t-1,1))/layer_size(1);
                         Hup = 2*(temperature_column_K(day,t-1,1)-temperature_column_K(day,t-1,2))/(layer_size(1)/k(1)+layer_size(2)/k(2));
@@ -114,7 +117,7 @@ function [temperature_column_K] = tima_initialize_skin(k_dry_std,rho_dry,m,theta
                         k(z:end) = 632./temperature_column_K(day,t-1,z)+0.38-0.00197.*temperature_column_K(day,t-1,z); %Wood 2020/Andersson and Inaba 2005;
                         temperature_column_K(day,t,z) = 273.15;
                     elseif strcmp(material_lower,"ice") && z == D_z
-                        k(z) = tima_conductivity_model_lu2007(k_dry_std,temperature_column_K(day,t-1,z),T_std,1,theta_k,m,RH(t),material);
+                        k(z) = kfun(k_dry_std,temperature_column_K(day,t-1,z),T_std,1,theta_k,m,RH(t),material);
                         temperature_column_K(day,t,z)  = T_deep;
                     else
                         %Subsurface Multip Factors (Kieffer, 2013)

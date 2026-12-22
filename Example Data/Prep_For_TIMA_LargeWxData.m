@@ -6,6 +6,7 @@ clc;
 clear
 close all;
 format compact; format longG;
+sig = 5.670374419e-8;
 
 %% Load Measured Inputs
 % ***************
@@ -32,7 +33,7 @@ if ok
     selectedVariableName = variableNames{selectedIndex};  % Get the name of the selected variable
     if strcmp('LWLowerCo_Avg',selectedVariableName) || strcmp('LWLowerCo',selectedVariableName)
         Orig_Temps_to_Fit = (Data_orig.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15; %(Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15
-        Orig_err = 5.*ones(size(Data_orig.LWLowerCo_Avg));
+        Orig_err = ((sig.*(Orig_Temps_to_Fit+273.15).^4+3)./sig).^0.25-273.15-Orig_Temps_to_Fit; %+- 3 W/m2 radiometer uncertainty, in K
     else
         Orig_Temps_to_Fit = Data_orig.(selectedVariableName);    % Get the values of the selected variable
         Orig_err = (0.002.*(273.15+Orig_Temps_to_Fit)+0.20); %Accuracy is 0.05K after calibration; CS240 Accuracy ± (0.15 + 0.002T)K TO ADD: DIF in temp between back of CS240 and top
@@ -68,15 +69,31 @@ while ~feof(fileID)
             numericValue = str2double(varValue);
             if ~isnan(numericValue)
                 Addldata{var} = numericValue; % Store as a numeric value
+                Addlkeys{var} = strtrim(parts{1}); % label, for optional inputs read by name
                 var = var+1;
             else
                 Addldata{var} = varValue; % If it's not a number, store as a string
+                Addlkeys{var} = strtrim(parts{1});
                 var = var+1;
             end
         end
     end
 end
 fclose(fileID);
+% Optional site inputs, read by label so older Additional_Inputs files still work.
+% Append lines such as "ref_height: 3" to the file. Used by the 'MOST' flux model and porosity (theta_k):
+%   ref_height [m]: wind/air-temperature sensor height (typically 2-10)
+%   roughness [m]: momentum roughness length z0 (sand 1e-4–1e-3, bare soil 1e-3–5e-3,
+%       gravel/desert pavement 1e-3–1e-2, boulders/blocky lava 1e-2–1e-1)
+%   z0_over_z0h [-]: z0/z0h (~7-10 vegetation; often 10 to several thousand for bare soil and rock)
+%   displacement [m]: zero-plane displacement (0 for bare ground)
+%   particle_density [kg/m^3]: measured grain density (default from tima_particle_density)
+site_keys = {'ref_height','roughness','z0_over_z0h','displacement','particle_density'};
+site_defaults = {3, 0.01, 10, 0, NaN};
+for i = 1:numel(site_keys)
+    j = find(strcmpi(Addlkeys,site_keys{i}),1);
+    if isempty(j), site.(site_keys{i}) = site_defaults{i}; else, site.(site_keys{i}) = Addldata{j}; end
+end
 density = Addldata{1}; %kg/m^3
 emissivity = Addldata{2};
 T_std = Addldata{3};
@@ -111,9 +128,9 @@ VWC_dug_depth = [Addldata{26},Addldata{27},Addldata{28},Addldata{29},Addldata{30
 if t_step >= 1
     Data = retime(Data_orig,'regular','mean','TimeStep',minutes(t_step),'EndValues',NaN);
     if strcmp('LWLowerCo_Avg',selectedVariableName) || strcmp('LWLowerCo',selectedVariableName)
-        Temps_to_Fit = (Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15; %(Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15
-        erf = @(T) 5.*ones(length(T));
-        err = erf(Data.LWLowerCo_Avg);
+        Temps_to_fit = (Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15; %(Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15
+        erf = @(T) ((sig.*(T+273.15).^4+3)./sig).^0.25-273.15-T;
+        err = erf(Temps_to_fit); %+- 3 w/m2 uncertainty
     else
         Temps_to_fit = Data.(selectedVariableName);    % Get the values of the selected variable
         erf = @(T) (0.002.*(273.15+T)+0.20);
@@ -124,9 +141,9 @@ if t_step >= 1
 else
     Data = retime(Data_orig,'regular','pchip','TimeStep',minutes(t_step));
     if strcmp('LWLowerCo_Avg',selectedVariableName) || strcmp('LWLowerCo',selectedVariableName)
-        Temps_to_Fit = (Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15; %(Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15
-        erf = @(T) 5.*ones(length(T));
-        err = erf(Data.LWLowerCo_Avg);
+        Temps_to_fit = (Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15; %(Data.LWLowerCo_Avg./5.670374419e-8).^0.25-273.15
+        erf = @(T) ((sig.*(T+273.15).^4+3)./sig).^0.25-273.15-T;
+        err = erf(Temps_to_fit); %+- 3 w/m2 uncertainty
     else
         Temps_to_fit = Data.(selectedVariableName);    % Get the values of the selected variable
         erf = @(T) (0.002.*(273.15+T)+0.20);
@@ -365,6 +382,11 @@ title(ttl,'Interpreter','tex','FontName','Ariel')
       MData.erf = erf;
       MData.mantle_thickness = mantle_thickness;
       MData.k_dry_std_mantle = k_dry_std_mantle;
+      MData.ref_height = site.ref_height;
+      MData.roughness = site.roughness;
+      MData.z0_over_z0h = site.z0_over_z0h;
+      MData.displacement = site.displacement;
+      MData.particle_density = site.particle_density;
 
 % clearvars -except out_DIR TData MData
 c = fix(clock);
